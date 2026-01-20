@@ -1,0 +1,240 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>ASL Landmark Classifier (Web)</title>
+
+    <!-- Your CSS -->
+    <link rel="stylesheet" href="./style.css" />
+
+    <!-- TFJS -->
+    <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.20.0/dist/tf.min.js"></script>
+
+    <!-- MediaPipe Hands + utils -->
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4/hands.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils@0.3/drawing_utils.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils@0.3/camera_utils.min.js"></script>
+  </head>
+
+  <body>
+    <div class="wrap">
+      <div class="card">
+        <div id="canvasWrap">
+          <canvas id="canvas" width="1280" height="720"></canvas>
+          <div id="overlay">Click to start</div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="big">ASL Landmark Model</div>
+        <div class="muted">
+          Input: 21 hand landmarks → 63 features (x,y,z) normalized
+        </div>
+
+        <hr class="divider" />
+
+        <div id="status" class="muted">Loading model…</div>
+        <div id="top1" class="big top1">-</div>
+
+        <div id="top3" class="muted top3">
+          Top-3:
+          <ol id="top3list"></ol>
+        </div>
+      </div>
+    </div>
+
+    <script>
+      const MODEL_URL = "models/lm/model.json";
+      const CLASSES_URL = "asl_landmarks_classes.json";
+
+      const canvas = document.getElementById("canvas");
+      const ctx = canvas.getContext("2d");
+
+      // Mirror the camera view (selfie-style)
+      ctx.translate(canvas.width, 0);
+      ctx.scale(-1, 1);
+
+      const statusEl = document.getElementById("status");
+      const top1El = document.getElementById("top1");
+      const top3List = document.getElementById("top3list");
+      const overlayEl = document.getElementById("overlay");
+
+      let model = null;
+      let classNames = null;
+      let started = false;
+
+      function drawIdleScreen() {
+        // Fill canvas with black (works even with the mirroring transform)
+        ctx.save();
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.fillStyle = "#000";
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.restore();
+      }
+
+      drawIdleScreen(); // ✅ make it black immediately
+
+      function normalizeLandmarks(landmarks) {
+        const wrist = landmarks[0];
+        const centered = landmarks.map((p) => ({
+          x: p.x - wrist.x,
+          y: p.y - wrist.y,
+          z: p.z - wrist.z,
+        }));
+
+        let minX = Infinity,
+          minY = Infinity,
+          minZ = Infinity;
+        let maxX = -Infinity,
+          maxY = -Infinity,
+          maxZ = -Infinity;
+
+        for (const p of centered) {
+          if (p.x < minX) minX = p.x;
+          if (p.x > maxX) maxX = p.x;
+          if (p.y < minY) minY = p.y;
+          if (p.y > maxY) maxY = p.y;
+          if (p.z < minZ) minZ = p.z;
+          if (p.z > maxZ) maxZ = p.z;
+        }
+
+        const dx = maxX - minX,
+          dy = maxY - minY,
+          dz = maxZ - minZ;
+        const scale = Math.sqrt(dx * dx + dy * dy + dz * dz) + 1e-6;
+
+        const flat = new Float32Array(63);
+        for (let i = 0; i < 21; i++) {
+          flat[i * 3 + 0] = centered[i].x / scale;
+          flat[i * 3 + 1] = centered[i].y / scale;
+          flat[i * 3 + 2] = centered[i].z / scale;
+        }
+        return flat;
+      }
+
+      function renderTopK(probs, k = 3) {
+        const pairs = probs.map((p, i) => ({ i, p }));
+        pairs.sort((a, b) => b.p - a.p);
+        const top = pairs.slice(0, k);
+
+        const best = top[0];
+        top1El.textContent = `${classNames[best.i]} (${(best.p * 100).toFixed(1)}%)`;
+
+        top3List.innerHTML = "";
+        for (const t of top) {
+          const li = document.createElement("li");
+          li.textContent = `${classNames[t.i]} (${(t.p * 100).toFixed(1)}%)`;
+          top3List.appendChild(li);
+        }
+      }
+
+      async function loadAssets() {
+        statusEl.textContent = "Loading model + classes…";
+        classNames = await (await fetch(CLASSES_URL)).json();
+        model = await tf.loadLayersModel(MODEL_URL);
+        statusEl.textContent = `Ready ✅ (${classNames.length} classes)`;
+      }
+
+      function drawFrame(image) {
+        ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
+      }
+
+      function renderLandmarks(landmarks) {
+        window.drawConnectors(ctx, landmarks, window.HAND_CONNECTIONS, {
+          lineWidth: 2,
+        });
+        window.drawLandmarks(ctx, landmarks, { radius: 3 });
+      }
+
+      async function predictFromLandmarks(landmarks) {
+        const flat = normalizeLandmarks(landmarks);
+        const x = tf.tensor(flat, [1, 63], "float32");
+        const y = model.predict(x);
+        const probs = await y.data();
+        x.dispose();
+        y.dispose();
+        renderTopK(Array.from(probs), 3);
+      }
+
+      async function startCamera() {
+        statusEl.textContent = "Starting camera…";
+
+        const video = document.createElement("video");
+        video.autoplay = true;
+        video.playsInline = true;
+
+        const stream = await navigator.mediaDevices.getUserMedia({
+          video: { width: 1280, height: 720 },
+        });
+        video.srcObject = stream;
+
+        const hands = new Hands({
+          locateFile: (file) =>
+            `https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4/${file}`,
+        });
+
+        hands.setOptions({
+          maxNumHands: 1,
+          modelComplexity: 1,
+          minDetectionConfidence: 0.5,
+          minTrackingConfidence: 0.5,
+        });
+
+        hands.onResults(async (results) => {
+          drawFrame(results.image);
+
+          if (
+            results.multiHandLandmarks &&
+            results.multiHandLandmarks.length > 0
+          ) {
+            const lm = results.multiHandLandmarks[0];
+            renderLandmarks(lm);
+
+            if (model && classNames) {
+              await predictFromLandmarks(lm);
+              statusEl.textContent = "Hand detected ✅";
+            }
+          } else {
+            statusEl.textContent = "No hand…";
+            top1El.textContent = "-";
+            top3List.innerHTML = "";
+          }
+        });
+
+        const camera = new Camera(video, {
+          onFrame: async () => {
+            await hands.send({ image: video });
+          },
+          width: 1280,
+          height: 720,
+        });
+
+        await camera.start();
+        statusEl.textContent = "Running ✅";
+      }
+
+      overlayEl.addEventListener("click", async () => {
+        if (started) return;
+        started = true;
+        overlayEl.textContent = "Starting…";
+
+        try {
+          await startCamera();
+          overlayEl.classList.add("hidden");
+        } catch (e) {
+          console.error(e);
+          statusEl.textContent = "Camera error — check permissions / console.";
+          overlayEl.textContent = "Click to start";
+          started = false;
+        }
+      });
+
+      loadAssets().catch((e) => {
+        console.error(e);
+        statusEl.textContent =
+          "Failed to load model/classes. Check paths + console.";
+      });
+    </script>
+  </body>
+</html>

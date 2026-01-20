@@ -1,0 +1,51 @@
+# --- Environments ---
+asl-env/
+tfjs-wsl/
+tfjs-convert/
+venv/
+.venv/
+env/
+ENV/
+
+# --- Data / training artifacts (keep local only) ---
+data/
+*.npz
+*.npy
+
+# --- Keras / TF model artifacts (keep local only) ---
+*.h5
+*.keras
+asl_model_keras/
+
+# --- Python junk ---
+__pycache__/
+*.py[cod]
+.ipynb_checkpoints/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# --- Logs ---
+*.log
+logs/
+
+# --- OS / Editor ---
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# --- Optional: big media if you ever download videos/images here ---
+*.mp4
+*.avi
+*.mov
+*.mkv
+*.zip
+*.tar
+*.gz
+
+# --- Optional (only if you add npm later) ---
+node_modules/
+dist/
+build/
+.cache/
